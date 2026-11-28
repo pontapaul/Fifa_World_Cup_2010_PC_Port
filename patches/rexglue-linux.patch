@@ -62,3 +62,39 @@ index e6378292..d424ba37 100644
    return std::fread(out, 1, size, file) == size;
  }
  
+diff --git a/src/ui/renderdoc_api.cpp b/src/ui/renderdoc_api.cpp
+index e1a5287c..4e1ce4ed 100644
+--- a/src/ui/renderdoc_api.cpp
++++ b/src/ui/renderdoc_api.cpp
+@@ -10,8 +10,13 @@
+  */
+ 
+ #include <rex/logging.h>
++#include <rex/platform.h>
+ #include <rex/ui/renderdoc_api.h>
+ 
++#if REX_PLATFORM_LINUX
++#include <dlfcn.h>
++#endif
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -25,6 +30,17 @@ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
+ 
+   pRENDERDOC_GetAPI get_api = nullptr;
+ 
++#if REX_PLATFORM_LINUX
++  // A plain dlopen pulls RenderDoc in whenever it is merely installed (SteamOS
++  // ships it): it then hooks Vulkan and draws its capture overlay over the
++  // game. RTLD_NOLOAD succeeds only if a RenderDoc launch already injected it.
++  if (void* attached = dlopen(platform::lib_names::kRenderDoc, RTLD_NOLOAD | RTLD_LAZY)) {
++    dlclose(attached);
++  } else {
++    return nullptr;
++  }
++#endif
++
+   // Try to load the RenderDoc library. If RenderDoc is attached, the library
+   // should already be loaded into the process and this will increment the
+   // reference count. If not attached, the load will fail and we return nullptr.

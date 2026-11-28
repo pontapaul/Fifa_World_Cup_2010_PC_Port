@@ -4,8 +4,9 @@ Native Linux x86_64 build of the port, rendered with Vulkan. Like the Windows
 build, it recompiles the game locally from **your own** extracted ISO; no game
 files or generated game code are included here.
 
-Status: builds with Clang 20 and boots into gameplay on Mesa (tested on WSL2
-with llvmpipe and the PAL disc). Not yet covered: a settings UI (the Windows
+Status: builds with Clang 20 and, with the PAL disc, reaches the title screen
+on a Steam Deck (SteamOS 3.9.5, RADV, 90 FPS) and on WSL2 with llvmpipe. Matches
+have not been played through yet. Not yet covered: a settings UI (the Windows
 `Settings.exe` has no Linux counterpart) and the DLC installer GUI
 (`tools/install_xcontent.py` is plain Python and should work as is).
 
@@ -41,6 +42,9 @@ patch set:
 - `src/core/dynlib_posix.cpp`: the recompiled `fifadllzf` module is requested by
   bare target name, which `LoadLibrary` resolves on Windows but `dlopen` does
   not; fall back to `lib<name>.so` beside the executable.
+- `src/ui/renderdoc_api.cpp`: only use RenderDoc when it is already injected.
+  A plain `dlopen` loads it whenever it is installed, as on SteamOS, and its
+  capture overlay then shows over the game.
 
 ## 3. Build
 
@@ -60,8 +64,7 @@ linux/build.sh --game-data GameData --output install --jobs 6
 ```
 
 The first run generates the code (about 10 minutes) and compiles it. The image
-is based on Ubuntu 24.04, so the binaries need glibc 2.39 or newer (SteamOS 3.6
-and later qualify).
+is based on Ubuntu 24.04, so the binaries need glibc 2.39 or newer.
 
 ## 4. Run
 
@@ -74,6 +77,11 @@ cd install && "./FIFA World Cup 2010"
 ```
 
 Saves and settings go to `~/.local/share/FIFA World Cup 2010`.
+
+For a desktop entry or a Steam shortcut, copy `linux/fwc10.sh` next to the
+executable and point the shortcut at it: it starts the game from its own
+folder. On SteamOS, `steamos-add-to-steam <file.desktop>` adds it to the
+library from desktop mode.
 
 Audio needs one of PipeWire, PulseAudio or ALSA at run time. Without a working
 audio device the game stops on a black screen after the first logo.
