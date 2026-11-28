@@ -50,5 +50,16 @@ class WorldCup2010App : public rex::ReXApp {
 
   void OnPostSetup() override {
     rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
+#if !defined(_WIN32)
+    // Vulkan host render targets: after composing the frame, replays and
+    // cutscenes clear depth with an unclipped 4x MSAA rectangle. Without
+    // running that draw's vertex shader on the CPU its extent is unknown, the
+    // whole EDRAM counts as touched, ownership of the colour range moves to
+    // the clear's render target and the frame that was just composed is lost:
+    // the cutscene is presented black and the HUD player marker disappears.
+    if (!rex::cvar::HasNonDefaultValue("execute_unclipped_draw_vs_on_cpu")) {
+      rex::cvar::SetFlagByName("execute_unclipped_draw_vs_on_cpu", "true");
+    }
+#endif
   }
 };

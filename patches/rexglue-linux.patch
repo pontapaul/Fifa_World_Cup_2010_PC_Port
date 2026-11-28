@@ -1,3 +1,28 @@
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+index 20a2cd84..29a0c0d2 100644
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -55,6 +55,20 @@ bool SDLAudioDriver::Initialize() {
+   desired_spec.format = SDL_AUDIO_F32LE;
+   desired_spec.channels = frame_channels_;
+   sdl_device_channels_ = frame_channels_;
++
++  // Ask what the endpoint really is before opening it. PulseAudio and PipeWire
++  // accept a 6ch stream on stereo hardware and report 6ch back, so the check
++  // after the open below never sees a stereo device there: the sound server
++  // then does the 5.1 downmix itself, without headroom, and a match (crowd,
++  // commentary and music together) clips constantly. Opening stereo up front
++  // keeps the fold in the callback, as on WASAPI.
++  SDL_AudioSpec endpoint_spec = {};
++  if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &endpoint_spec, nullptr) &&
++      endpoint_spec.channels > 0 && endpoint_spec.channels <= 2) {
++    desired_spec.channels = 2;
++    sdl_device_channels_ = 2;
++  }
++
+   sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
+                                           SDLCallback, this);
+   if (!sdl_stream_) {
 diff --git a/src/core/dynlib_posix.cpp b/src/core/dynlib_posix.cpp
 index fcfd6c95..f40b73b6 100644
 --- a/src/core/dynlib_posix.cpp
@@ -28,6 +53,23 @@ index fcfd6c95..f40b73b6 100644
    return handle_ != nullptr;
  }
  
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index b52bf39c..413d92b5 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -483,6 +483,12 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+     shm_unlink(full_path.c_str());
+     return kFileMappingHandleInvalid;
+   }
++  // Drop the name right away: the mapping lives on through the descriptor.
++  // Leaving the unlink to CloseFileMappingHandle leaks the object whenever the
++  // process does not get there, and the title's normal exit is a hard exit: on
++  // Linux every session then left a multi-gigabyte file in /dev/shm (RAM-backed
++  // tmpfs) until guest allocations started failing.
++  shm_unlink(full_path.c_str());
+   return static_cast<FileMappingHandle>(ret);
+ #endif
+ }
 diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher.cpp
 index 737be152..f9882e88 100644
 --- a/src/system/function_dispatcher.cpp

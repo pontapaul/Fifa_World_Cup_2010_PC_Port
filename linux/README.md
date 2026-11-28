@@ -4,9 +4,10 @@ Native Linux x86_64 build of the port, rendered with Vulkan. Like the Windows
 build, it recompiles the game locally from **your own** extracted ISO; no game
 files or generated game code are included here.
 
-Status: builds with Clang 20 and, with the PAL disc, reaches the title screen
-on a Steam Deck (SteamOS 3.9.5, RADV, 90 FPS) and on WSL2 with llvmpipe. Matches
-have not been played through yet. Not yet covered: a settings UI (the Windows
+Status: builds with Clang 20. With the PAL disc a friendly match is playable on
+a Steam Deck (SteamOS 3.9.5, RADV, 90 FPS); menus, match intro cutscenes, HUD
+and gameplay also render correctly on WSL2 with llvmpipe. Not yet covered: a
+settings UI (the Windows
 `Settings.exe` has no Linux counterpart) and the DLC installer GUI
 (`tools/install_xcontent.py` is plain Python and should work as is).
 
@@ -45,6 +46,21 @@ patch set:
 - `src/ui/renderdoc_api.cpp`: only use RenderDoc when it is already injected.
   A plain `dlopen` loads it whenever it is installed, as on SteamOS, and its
   capture overlay then shows over the game.
+- `src/audio/sdl/sdl_audio_driver.cpp`: ask the endpoint for its channel count
+  before opening it. PulseAudio and PipeWire accept a 6-channel stream on stereo
+  hardware and report six channels back, so the runtime's own stereo fold was
+  never used and the sound server's 5.1 downmix clipped during matches.
+- `src/core/memory_posix.cpp`: unlink the guest memory object right after
+  creating it. The title exits with a hard exit, so the unlink at close never
+  ran and every session left a multi-gigabyte file in `/dev/shm`; once that
+  filled up, matches crashed while loading.
+
+One more Linux difference lives in the game project rather than in the SDK:
+`Installer/recomp-template/src/worldcup2010_app.h` turns on
+`execute_unclipped_draw_vs_on_cpu` outside Windows. Without it the Vulkan
+backend presents replays and cutscenes black and loses the player marker and
+the radar during matches (pass `--execute_unclipped_draw_vs_on_cpu=false` to
+see the difference).
 
 ## 3. Build
 
