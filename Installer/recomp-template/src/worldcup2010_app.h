@@ -56,7 +56,7 @@ class WorldCup2010App : public rex::ReXApp {
     // running that draw's vertex shader on the CPU its extent is unknown, the
     // whole EDRAM counts as touched, ownership of the colour range moves to
     // the clear's render target and the frame that was just composed is lost:
-    // the cutscene is presented black and the HUD player marker disappears.
+    // the cutscene is presented black.
     if (!rex::cvar::HasNonDefaultValue("execute_unclipped_draw_vs_on_cpu")) {
       rex::cvar::SetFlagByName("execute_unclipped_draw_vs_on_cpu", "true");
     }

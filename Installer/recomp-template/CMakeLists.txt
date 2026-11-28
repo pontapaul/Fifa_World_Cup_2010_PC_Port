@@ -64,5 +64,6 @@ if(TARGET worldcup2010_fifadllzf)
     target_sources(worldcup2010_fifadllzf PRIVATE
         src/stubs.cpp
         src/round32_qichain_override.cpp
+        src/spin_waits_sleep.cpp
     )
 endif()

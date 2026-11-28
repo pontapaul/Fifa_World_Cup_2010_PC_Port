@@ -1,8 +1,61 @@
+diff --git a/src/audio/audio_system.cpp b/src/audio/audio_system.cpp
+index 7a711a88..27cec346 100644
+--- a/src/audio/audio_system.cpp
++++ b/src/audio/audio_system.cpp
+@@ -9,6 +9,9 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <chrono>
++#include <thread>
++
+ #include <rex/assert.h>
+ #include <rex/audio/audio_driver.h>
+ #include <rex/audio/audio_system.h>
+@@ -102,6 +105,7 @@ void AudioSystem::WorkerThreadMain() {
+ 
+   // Main run loop.
+   uint32_t diag_pump_count = 0;
++  std::chrono::steady_clock::time_point next_callback_time_[kMaximumClientCount] = {};
+   while (worker_running_) {
+     // These handles signify the number of submitted samples. Once we reach
+     // 64 samples, we wait until our audio backend releases a semaphore
+@@ -140,6 +144,21 @@ void AudioSystem::WorkerThreadMain() {
+       global_lock.unlock();
+ 
+       if (client_callback) {
++        // Space the callbacks out. The output device asks for audio in bursts
++        // (1024 samples at a time on PipeWire and PulseAudio, four frames), and
++        // each frame it takes releases one callback here. Run back to back, the
++        // four callbacks finish in well under a millisecond, but a title whose
++        // mixer refills its voice from a buffer-end notification needs more than
++        // that per frame once it has real work to do: it then submits a silent
++        // frame out of every burst, heard as constant crackle. Slightly faster
++        // than real time (a frame lasts 5.33 ms) still lets the queue refill.
++        constexpr auto kMinCallbackInterval = std::chrono::microseconds(4000);
++        const auto now = std::chrono::steady_clock::now();
++        if (now < next_callback_time_[index]) {
++          std::this_thread::sleep_until(next_callback_time_[index]);
++        }
++        next_callback_time_[index] = std::chrono::steady_clock::now() + kMinCallbackInterval;
++
+         if (diag_pump_count < 10) {
+           REXAPU_DEBUG("AudioWorker: dispatching callback {:08X} with arg {:08X} for client {}",
+                        client_callback, client_callback_arg, index);
 diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
-index 20a2cd84..29a0c0d2 100644
+index 20a2cd84..37b57816 100644
 --- a/src/audio/sdl/sdl_audio_driver.cpp
 +++ b/src/audio/sdl/sdl_audio_driver.cpp
-@@ -55,6 +55,20 @@ bool SDLAudioDriver::Initialize() {
+@@ -11,6 +11,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
++#include <chrono>
+ #include <cstring>
+ 
+ #include <rex/assert.h>
+@@ -55,6 +57,20 @@ bool SDLAudioDriver::Initialize() {
    desired_spec.format = SDL_AUDIO_F32LE;
    desired_spec.channels = frame_channels_;
    sdl_device_channels_ = frame_channels_;
@@ -23,6 +76,51 @@ index 20a2cd84..29a0c0d2 100644
    sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
                                            SDLCallback, this);
    if (!sdl_stream_) {
+@@ -178,10 +194,16 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+   const StereoFold fold = GetStereoFold();
+   const SurroundMix mix = GetSurroundMix();
+   const float gain = GetOutputGain();
++  // Output health, reported at most every five seconds and only when something
++  // went wrong: frames the title did not deliver in time are played as silence
++  // (heard as crackle) and samples at full scale were clipped by the mix.
++  static uint32_t stat_silent = 0, stat_played = 0, stat_clipped = 0;
++  static auto stat_window = std::chrono::steady_clock::now();
+   while (additional_amount > 0) {
+     static uint32_t sdl_callback_count = 0;
+     std::unique_lock<std::mutex> guard(driver->frames_mutex_);
+     if (driver->frames_queued_.empty()) {
++      ++stat_silent;
+       if (sdl_callback_count < 10) {
+         REXAPU_DEBUG("SDLCallback: no frames queued (silence)");
+         sdl_callback_count++;
+@@ -211,7 +233,11 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+             assert_unhandled_case(driver->sdl_device_channels_);
+             break;
+         }
++        for (int i = 0; i < sample_count; ++i) {
++          stat_clipped += data[i] >= 1.0f || data[i] <= -1.0f;
++        }
+       }
++      ++stat_played;
+       if (!SDL_PutAudioStreamData(stream, data, len)) {
+         REXAPU_ERROR("SDL_PutAudioStreamData() failed: {}", SDL_GetError());
+         driver->frames_unused_.push(buffer);
+@@ -224,6 +250,15 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+       additional_amount -= len;
+     }
+   }
++  const auto stat_now = std::chrono::steady_clock::now();
++  if (stat_now - stat_window >= std::chrono::seconds(5)) {
++    if ((stat_silent && stat_played) || stat_clipped) {
++      REXAPU_WARN("audio output, last 5 s: {} frames played, {} silent (late), {} clipped samples",
++                  stat_played, stat_silent, stat_clipped);
++    }
++    stat_silent = stat_played = stat_clipped = 0;
++    stat_window = stat_now;
++  }
+   SDL_stack_free(data);
+ }
+ 
 diff --git a/src/core/dynlib_posix.cpp b/src/core/dynlib_posix.cpp
 index fcfd6c95..f40b73b6 100644
 --- a/src/core/dynlib_posix.cpp
@@ -70,6 +168,112 @@ index b52bf39c..413d92b5 100644
    return static_cast<FileMappingHandle>(ret);
  #endif
  }
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 9ac8d15f..e6d3d0f0 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -414,9 +414,12 @@ class PosixConditionBase {
+       if (timeout == std::chrono::milliseconds::max()) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+       } else {
+-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
+-        std::this_thread::sleep_for(sleep_time);
++        // Keep the clock's own resolution here. Truncating to milliseconds turns
++        // any remainder under 1 ms into a zero sleep, and the alertable callers
++        // pass 1 ms slices: the loop then never sleeps and spins a full core for
++        // as long as the wait lasts.
++        const std::chrono::steady_clock::duration slice = std::chrono::milliseconds(1);
++        std::this_thread::sleep_for(std::min(end_time - now, slice));
+       }
+     }
+   }
+@@ -1106,8 +1109,10 @@ std::chrono::milliseconds ComputeAlertableWaitTimeout(
+   if (deadline == std::chrono::steady_clock::time_point::max()) {
+     return kAlertablePollSlice;
+   }
+-  auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+-      deadline - std::chrono::steady_clock::now());
++  // Round up: truncating made the last fraction of a millisecond a zero-length
++  // wait, repeated in a tight loop until the deadline.
++  auto remaining =
++      std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+   if (remaining <= std::chrono::milliseconds::zero()) {
+     return std::chrono::milliseconds::zero();
+   }
+diff --git a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+index dbde6be5..dd618252 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -754,8 +754,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+     // - 2: Size (needed only once).
+     // - 3: Exponent adjustment (needed only once).
+     // - 4: Conditionally for 3D kTextureFetch: stacked texture filtering modes.
+-    //      Unconditionally LOD kTextureFetch: LOD and gradient exponent bias,
+-    //      result exponent bias.
++    //      Unconditionally LOD kTextureFetch: LOD and gradient exponent bias.
+     // - 5: Dimensionality (3D or 2D stacked - needed only once).
+ 
+     // Load the texture size and whether it's 3D or stacked if needed.
+@@ -2058,10 +2057,26 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+         }
+ 
+         // Apply the exponent bias from the bits 13:18 of the fetch constant
+-        // word 4.
++        // word 3 (xe_gpu_texture_fetch_t::exp_adjust), like the DXBC translator
++        // does. In the word 4 these bits belong to the LOD bias: reading them
++        // from there scales every result sampled with a LOD bias of -1 by
++        // 2^-16, which is how the 2010 World Cup radar and player indicator
++        // disappear once the particles have left that bias in the sampler.
++        id_vector_temp_.clear();
++        id_vector_temp_.push_back(const_int_0_);
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(int((fetch_constant_word_0_index + 3) >> 2)));
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(int((fetch_constant_word_0_index + 3) & 3)));
++        spv::Id fetch_constant_word_3_signed = builder_->createUnaryOp(
++            spv::OpBitcast, type_int_,
++            builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
++                                                             uniform_fetch_constants_,
++                                                             id_vector_temp_),
++                                 spv::NoPrecision));
+         spv::Id result_exponent_bias = builder_->createBinBuiltinCall(
+             type_float_, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1_,
+-            builder_->createTriOp(spv::OpBitFieldSExtract, type_int_, fetch_constant_word_4_signed,
++            builder_->createTriOp(spv::OpBitFieldSExtract, type_int_, fetch_constant_word_3_signed,
+                                   builder_->makeUintConstant(13), builder_->makeUintConstant(6)));
+         {
+           uint32_t result_remaining_components = used_result_nonzero_components;
+diff --git a/src/graphics/pipeline/shader/spirv_translator_rb.cpp b/src/graphics/pipeline/shader/spirv_translator_rb.cpp
+index 765c1417..3c6e6589 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_rb.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_rb.cpp
+@@ -1402,6 +1402,25 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
+       depth = SpirvShaderTranslator::Depth20e4To32(*builder_, depth_float24, 0, true, false,
+                                                    ext_inst_glsl_std_450_);
+       builder_->createStore(depth, output_fragment_depth_);
++    } else if (current_shader().writes_depth()) {
++      // Not converting, but the shader writes depth explicitly: for float24 it
++      // still has to be scaled from guest 0...1 to host 0...0.5, because the
++      // viewport scaling that does this for rasterized depth does not apply to
++      // oDepth. The DXBC translator does the same in
++      // CompletePixelShader_DSV_DepthTo24Bit; without it a depth buffer rebuilt
++      // by a full-screen pass reads back doubled, which breaks depth of field
++      // and depth-tested HUD elements.
++      spv::Id depth = builder_->createLoad(output_fragment_depth_, spv::NoPrecision);
++      spv::Id depth_is_float24 = builder_->createBinOp(
++          spv::OpINotEqual, type_bool_,
++          builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, main_system_constant_flags_,
++                                builder_->makeUintConstant(kSysFlag_DepthFloat24)),
++          const_uint_0_);
++      spv::Id depth_halved = builder_->createNoContractionBinOp(
++          spv::OpFMul, type_float_, depth, builder_->makeFloatConstant(0.5f));
++      depth = builder_->createTriOp(spv::OpSelect, type_float_, depth_is_float24, depth_halved,
++                                    depth);
++      builder_->createStore(depth, output_fragment_depth_);
+     }
+   }
+ 
 diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher.cpp
 index 737be152..f9882e88 100644
 --- a/src/system/function_dispatcher.cpp
