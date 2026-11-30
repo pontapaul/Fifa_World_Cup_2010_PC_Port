@@ -65,5 +65,12 @@ if(TARGET worldcup2010_fifadllzf)
         src/stubs.cpp
         src/round32_qichain_override.cpp
         src/spin_waits_sleep.cpp
+        src/skip_cutscenes.cpp
     )
+    # skip_cutscenes.cpp draws its prompt with the ImGui of the shared runtime:
+    # headers only, as for the host application above.
+    if(TARGET imgui::imgui)
+        target_include_directories(worldcup2010_fifadllzf PRIVATE
+            $<TARGET_PROPERTY:imgui::imgui,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
 endif()

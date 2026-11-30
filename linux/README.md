@@ -77,7 +77,7 @@ patch set:
   sampler, the radar and the player indicator were drawn transparent. The
   crowd in the stands, missing before, shows with the same fix.
 
-Two more Linux differences live in the game project rather than in the SDK:
+More Linux differences live in the game project rather than in the SDK:
 
 - `Installer/recomp-template/src/worldcup2010_app.h` turns on
   `execute_unclipped_draw_vs_on_cpu` outside Windows. Without it the Vulkan
@@ -88,6 +88,25 @@ Two more Linux differences live in the game project rather than in the SDK:
   limiter and Direct3D's wait for the GPU - with sleeps. Recompiled as they
   are, they kept the main and the render thread on a full core each; with the
   sleeps both sit at about half a core during a match, at the same 60 FPS.
+- `Installer/recomp-template/src/skip_cutscenes.cpp` lets A skip two things the
+  title makes you watch, and says so on screen. Both hide a load, which a skip
+  never overtakes: a press that comes during it is remembered, and the prompt
+  reads "Loading..." until the skip can happen.
+  - The boot intro: its three films and the second legal screen. A film is
+    ended through the path it takes when it is over, and only after a second
+    and 60 updates on screen: the menus lose what reaches them while they are
+    still changing screen, and the boot then stops for good. The first legal
+    screen keeps its four seconds for the same reason. From the first film to
+    "Press Start" it takes 12 seconds instead of 34 on a Steam Deck, where the
+    loads are 1.4 of them.
+  - The substitution cutscene. The title refuses to skip it until the new
+    line-up is loaded and drops the presses that come before; the title's own
+    skip event is sent as soon as the load is done, for each of its sequences.
+    3.0 seconds instead of 8.7 on a Steam Deck.
+- `Installer/recomp-template/src/game_fonts.h` gives the overlays of the runtime
+  the title's menu fonts. The runtime looks for those of another title, so on
+  Linux the overlays were drawn with ImGui's bitmap font. Here they are RefPack
+  entries of `data1.big`.
 
 ## 3. Build
 

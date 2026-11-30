@@ -9,6 +9,10 @@
 #include <rex/filesystem.h>
 #include <rex/ui/window.h>
 
+#if !defined(_WIN32)
+#include "game_fonts.h"
+#endif
+
 class WorldCup2010App : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -43,6 +47,15 @@ class WorldCup2010App : public rex::ReXApp {
       }
     }
   }
+
+#if !defined(_WIN32)
+  void OnConfigureFonts(ImFontAtlas* atlas) override {
+    // The runtime would look for the fonts of another title, and only in the
+    // folder of the game_data_root option, which is not needed here (see
+    // OnConfigurePaths): its overlays fell back to ImGui's bitmap font.
+    game_fonts::Load(atlas, game_data_root());
+  }
+#endif
 
   void OnCreateDialogs(rex::ui::ImGuiDrawer*) override {
     window()->SetTitle("2010 FIFA World Cup South Africa PC");
