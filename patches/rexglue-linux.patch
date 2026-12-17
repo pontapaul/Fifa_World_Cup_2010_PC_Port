@@ -152,10 +152,51 @@ index fcfd6c95..f40b73b6 100644
  }
  
 diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
-index b52bf39c..413d92b5 100644
+index b52bf39c..b01c0bb2 100644
 --- a/src/core/memory_posix.cpp
 +++ b/src/core/memory_posix.cpp
-@@ -483,6 +483,12 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+@@ -189,7 +189,12 @@ static bool FindEntryForAddress(void* address, LinuxMapEntry& out_entry) {
+   return false;
+ }
+ 
+-// Check if [base, base+length) is fully covered by existing mappings (no gaps)
++// Check if [base, base+length) is fully covered by existing mappings (no gaps).
++// msync(MS_ASYNC) walks the kernel's mappings for the range and fails with ENOMEM at the
++// first gap, without writing anything back or changing protections. Reading and parsing
++// /proc/self/maps instead cost several milliseconds per call once the guest memory is split
++// into thousands of mappings, and every guest commit of reserved memory comes here: the game
++// stalled for 50-80 ms whenever it allocated memory for an on-screen overlay.
+ static bool IsRangeFullyMapped(void* base_address, size_t length) {
+   if (!base_address || length == 0)
+     return false;
+@@ -200,25 +205,7 @@ static bool IsRangeFullyMapped(void* base_address, size_t length) {
+     return false;
+   }
+ 
+-  std::ifstream maps("/proc/self/maps");
+-  if (!maps.is_open())
+-    return false;
+-
+-  uintptr_t cursor = begin;
+-  std::string line;
+-  while (std::getline(maps, line)) {
+-    LinuxMapEntry e;
+-    if (!ParseProcMapsLine(line, e))
+-      continue;
+-    if (e.end <= cursor)
+-      continue;
+-    if (e.start > cursor)
+-      return false;  // gap found
+-    cursor = e.end;
+-    if (cursor >= end)
+-      return true;
+-  }
+-  return cursor >= end;
++  return msync(base_address, length, MS_ASYNC) == 0;
+ }
+ 
+ // Convert /proc/self/maps permission chars to PageAccess
+@@ -483,6 +470,12 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
      shm_unlink(full_path.c_str());
      return kFileMappingHandleInvalid;
    }
@@ -308,6 +349,182 @@ index e6378292..d424ba37 100644
    return std::fread(out, 1, size, file) == size;
  }
  
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index d3db6a0a..b1e77892 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -21,6 +21,21 @@
+ #include <rex/ui/presenter.h>
+ #include <rex/ui/window.h>
+ 
++#if REX_PLATFORM_LINUX
++#include <drm/drm.h>
++#include <drm/drm_mode.h>
++#include <fcntl.h>
++#include <glob.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <chrono>
++#include <cmath>
++#include <cstring>
++#include <vector>
++#endif
++
+ #if defined(REX_HAS_FIDELITYFX_RUNTIME) && REX_HAS_FIDELITYFX_RUNTIME
+ #include <ffx_api/ffx_api.h>
+ #include <ffx_api/ffx_upscale.h>
+@@ -85,9 +100,138 @@ REXCVAR_DEFINE_BOOL(present_allow_overscan_cutoff, false, "UI/Presenter",
+                     "Allow overscan cutoff based on safe area settings")
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++#if REX_PLATFORM_LINUX
++REXCVAR_DEFINE_BOOL(linux_monitor_vblank, true, "UI/Presenter",
++                    "Drive the guest vblank from the display's own vblank (DRM) when an active "
++                    "display runs at the guest refresh rate; otherwise a timer is used");
++#endif
++
+ namespace {
+ using GuestOutputPaintConfig = rex::ui::Presenter::GuestOutputPaintConfig;
+ 
++#if REX_PLATFORM_LINUX
++// The display's vblank for the guest vblank worker, the Linux counterpart of
++// IDXGIOutput::WaitForVBlank. Without it the guest vblank comes from a timer that drifts
++// against the display, and with FIFO presentation some refreshes then show a guest frame
++// twice while the next one is never shown: judder at a steady 60 FPS. Waiting on a vblank
++// needs no DRM master, so this works under gamescope and desktop compositors alike.
++// Used by the vblank worker thread only.
++class DrmVblankSource {
++ public:
++  ~DrmVblankSource() {
++    for (const Card& card : cards_) close(card.fd);
++  }
++
++  bool Wait(double refresh_rate_hz) {
++    // The refresh rate can change while running (gamescope switches it per game), so the
++    // display is looked up again every second; that is a few cheap ioctls.
++    const auto now = std::chrono::steady_clock::now();
++    if (now >= next_probe_) {
++      Probe(refresh_rate_hz);
++      next_probe_ = now + std::chrono::seconds(1);
++    }
++    if (fd_ < 0) return false;
++    drm_wait_vblank vblank;
++    std::memset(&vblank, 0, sizeof(vblank));
++    vblank.request.type = drm_vblank_seq_type(
++        _DRM_VBLANK_RELATIVE |
++        ((uint32_t(pipe_) << _DRM_VBLANK_HIGH_CRTC_SHIFT) & _DRM_VBLANK_HIGH_CRTC_MASK));
++    vblank.request.sequence = 1;
++    int result;
++    do {
++      result = ioctl(fd_, DRM_IOCTL_WAIT_VBLANK, &vblank);
++    } while (result != 0 && errno == EINTR);
++    if (result != 0) {
++      // A display that was switched off: back to the timer until the next look-up.
++      REXLOG_INFO("Guest vblank: waiting on the display failed ({}), using the timer",
++                  std::strerror(errno));
++      fd_ = -1;
++      pipe_ = -1;
++      return false;
++    }
++    return true;
++  }
++
++ private:
++  struct Card {
++    std::string path;
++    int fd;
++  };
++
++  void Probe(double refresh_rate_hz) {
++    if (!cards_opened_) {
++      cards_opened_ = true;
++      glob_t paths;
++      if (glob("/dev/dri/card*", 0, nullptr, &paths) == 0) {
++        for (size_t i = 0; i < paths.gl_pathc; ++i) {
++          int fd = open(paths.gl_pathv[i], O_RDWR | O_CLOEXEC);
++          if (fd >= 0) cards_.push_back({paths.gl_pathv[i], fd});
++        }
++        globfree(&paths);
++      }
++    }
++    int found_fd = -1, found_pipe = -1;
++    double found_hz = 0.0;
++    for (const Card& card : cards_) {
++      drm_mode_card_res resources;
++      std::memset(&resources, 0, sizeof(resources));
++      if (ioctl(card.fd, DRM_IOCTL_MODE_GETRESOURCES, &resources) != 0 ||
++          !resources.count_crtcs) {
++        continue;
++      }
++      std::vector<uint32_t> crtc_ids(resources.count_crtcs);
++      const uint32_t crtc_count = resources.count_crtcs;
++      std::memset(&resources, 0, sizeof(resources));
++      resources.count_crtcs = crtc_count;
++      resources.crtc_id_ptr = uint64_t(uintptr_t(crtc_ids.data()));
++      if (ioctl(card.fd, DRM_IOCTL_MODE_GETRESOURCES, &resources) != 0) continue;
++      const uint32_t pipes = std::min(crtc_count, resources.count_crtcs);
++      for (uint32_t pipe = 0; pipe < pipes && found_fd < 0; ++pipe) {
++        drm_mode_crtc crtc;
++        std::memset(&crtc, 0, sizeof(crtc));
++        crtc.crtc_id = crtc_ids[pipe];
++        if (ioctl(card.fd, DRM_IOCTL_MODE_GETCRTC, &crtc) != 0 || !crtc.mode_valid ||
++            !crtc.mode.htotal || !crtc.mode.vtotal) {
++          continue;
++        }
++        double hz = crtc.mode.clock * 1000.0 / (double(crtc.mode.htotal) * crtc.mode.vtotal);
++        if (crtc.mode.flags & DRM_MODE_FLAG_INTERLACE) hz *= 2.0;
++        if (crtc.mode.flags & DRM_MODE_FLAG_DBLSCAN) hz /= 2.0;
++        if (crtc.mode.vscan > 1) hz /= crtc.mode.vscan;
++        // Same tolerance as the Windows path: a 59.94 Hz or 59.8 Hz display paces a 60 Hz
++        // guest; a 90 Hz or 120 Hz one does not.
++        if (std::abs(hz - refresh_rate_hz) <= 1.0) {
++          found_fd = card.fd;
++          found_pipe = int(pipe);
++          found_hz = hz;
++        }
++      }
++      if (found_fd >= 0) {
++        if (found_fd != fd_ || found_pipe != pipe_) {
++          REXLOG_INFO("Guest vblank: following {} pipe {} at {:.3f} Hz", card.path, found_pipe,
++                      found_hz);
++        }
++        break;
++      }
++    }
++    if (found_fd < 0 && (fd_ >= 0 || !reported_timer_)) {
++      REXLOG_INFO("Guest vblank: no active display at {:.2f} Hz, using the timer",
++                  refresh_rate_hz);
++      reported_timer_ = true;
++    }
++    fd_ = found_fd;
++    pipe_ = found_pipe;
++  }
++
++  std::vector<Card> cards_;
++  bool cards_opened_ = false;
++  bool reported_timer_ = false;
++  int fd_ = -1;
++  int pipe_ = -1;
++  std::chrono::steady_clock::time_point next_probe_{};
++};
++#endif
++
+ GuestOutputPaintConfig::Effect ParsePresentEffect(const std::string& effect_name) {
+   std::string lowered = effect_name;
+   std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+@@ -1631,6 +1775,10 @@ bool Presenter::WaitForMonitorVBlank(double refresh_rate_hz) {
+   if (FAILED(output->WaitForVBlank())) return false;
+   std::lock_guard<std::mutex> lock(dxgi_ui_tick_mutex_);
+   return !dxgi_ui_tick_thread_shutdown_ && output.Get() == dxgi_ui_tick_output_.Get();
++#elif REX_PLATFORM_LINUX
++  if (!REXCVAR_GET(linux_monitor_vblank)) return false;
++  static DrmVblankSource source;
++  return source.Wait(refresh_rate_hz);
+ #else
+   return false;
+ #endif
 diff --git a/src/ui/renderdoc_api.cpp b/src/ui/renderdoc_api.cpp
 index e1a5287c..4e1ce4ed 100644
 --- a/src/ui/renderdoc_api.cpp

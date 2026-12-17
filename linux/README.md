@@ -64,6 +64,22 @@ patch set:
   creating it. The title exits with a hard exit, so the unlink at close never
   ran and every session left a multi-gigabyte file in `/dev/shm`; once that
   filled up, matches crashed while loading.
+- `src/core/memory_posix.cpp`: check that a reserved range is mapped with
+  `msync(MS_ASYNC)`, which fails at the first gap, instead of reading and
+  parsing `/proc/self/maps`. Every commit of reserved guest memory makes that
+  check, and with the guest memory split into thousands of mappings each
+  reading took milliseconds: the game lost 4 to 6 frames (66-100 ms) whenever
+  an overlay appeared during a match, as it allocates memory for it. Now it
+  loses at most one.
+- `src/ui/presenter.cpp`: drive the guest vblank from the display's own vblank
+  (`DRM_IOCTL_WAIT_VBLANK`, which needs no DRM master and works under gamescope
+  and desktop compositors) when an active display runs within 1 Hz of the guest
+  refresh rate, as the Windows build does with `IDXGIOutput::WaitForVBlank`.
+  The guest vblank came from a timer that drifts against the display: the game
+  ran at a steady 60 FPS, but for stretches of tens of seconds up to 17
+  refreshes a second showed a frame twice and the next one never - a judder
+  that no FPS counter shows. Otherwise, as on WSL2 or with a 90 Hz display, the
+  timer is still used; `--linux_monitor_vblank=false` forces it.
 - `src/graphics/pipeline/shader/spirv_translator_rb.cpp`: a pixel shader that
   writes depth into a float24 buffer has to halve it, as every other depth
   written to that buffer is and as the DXBC translator does. The title rebuilds
@@ -144,6 +160,11 @@ For a desktop entry or a Steam shortcut, copy `linux/fwc10.sh` next to the
 executable and point the shortcut at it: it starts the game from its own
 folder. On SteamOS, `steamos-add-to-steam <file.desktop>` adds it to the
 library from desktop mode.
+
+On a Steam Deck OLED, set the refresh rate to 60 Hz in the performance menu.
+The game runs at 60 FPS: on a 90 Hz screen each frame stays up for one and a
+half refreshes, which judders whatever the frame limit, and the game can only
+follow the display's vblank when the display runs at 60 Hz.
 
 Audio needs one of PipeWire, PulseAudio or ALSA at run time. Without a working
 audio device the game stops on a black screen after the first logo.
