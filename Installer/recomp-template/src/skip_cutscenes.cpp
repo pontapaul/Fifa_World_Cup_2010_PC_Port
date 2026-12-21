@@ -262,10 +262,14 @@ constexpr uint16_t kButtonA = 0x1000;  // XINPUT_GAMEPAD_A
 
 // XInputGetState(user, state), which every read of the pad goes through.  The
 // boot flow itself takes no button before the title screen.
+// Local multiplayer (mp_test.cpp): every read of the pad goes through it.
+uint32_t MpPadRead(uint8_t* base, uint32_t user, uint32_t state, uint32_t lr, uint32_t result);
 REX_HOOK_RAW(sub_8319BEC0) {
+  const uint32_t mp_lr = static_cast<uint32_t>(ctx.lr);
   const uint32_t user = ctx.r3.u32;
   const uint32_t state = ctx.r4.u32;
   __imp__sub_8319BEC0(ctx, base);
+  ctx.r3.u64 = MpPadRead(base, user, state, mp_lr, ctx.r3.u32);
 
   static std::array<std::atomic<uint16_t>, 4> previous{};
   if (user >= previous.size()) {
@@ -436,7 +440,9 @@ void EndSubstitution() {
 
 // TeamManagement::SubNISPlayerList, sub_829E2C78(nis, list): type 2 (+0) builds
 // the queue above.
+void MpEvent(const char* name, uint32_t value);  // local multiplayer (mp_test.cpp)
 REX_HOOK_RAW(sub_829E2C78) {
+  MpEvent("substitution-list", REX_LOAD_U32(ctx.r4.u32));
   if (REX_LOAD_U32(ctx.r4.u32) == 2) {
     g_substitution_queued = true;
   }
@@ -449,6 +455,7 @@ REX_HOOK_RAW(sub_829D77B8) {
   if (step == UINT32_MAX) {
     step = REX_LOAD_U32(ctx.r3.u32 + kNisNextProcess);
   }
+  MpEvent("scene-step", step);
   __imp__sub_829D77B8(ctx, base);
   if (step == kProcessSubstitutionStart && g_substitution_queued) {
     g_substitution_queued = false;

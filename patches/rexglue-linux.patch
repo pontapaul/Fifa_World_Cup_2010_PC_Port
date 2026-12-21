@@ -1,3 +1,19 @@
+diff --git a/include/rex/system/xam/content_manager.h b/include/rex/system/xam/content_manager.h
+index 02f2e9c3..92b30124 100644
+--- a/include/rex/system/xam/content_manager.h
++++ b/include/rex/system/xam/content_manager.h
+@@ -167,6 +167,11 @@ class ContentManager {
+   ContentManager(KernelState* kernel_state, const std::filesystem::path& root_path);
+   ~ContentManager();
+ 
++  // Local multiplayer: a guest keeps the saves it gets from the host apart from
++  // its own, so the root can be moved while nothing is open.
++  const std::filesystem::path& root_path() const { return root_path_; }
++  void set_root_path(const std::filesystem::path& root_path) { root_path_ = root_path; }
++
+   std::vector<XCONTENT_AGGREGATE_DATA> ListContent(uint32_t device_id, uint64_t xuid,
+                                                    XContentType content_type,
+                                                    uint32_t title_id = -1);
 diff --git a/src/audio/audio_system.cpp b/src/audio/audio_system.cpp
 index 7a711a88..27cec346 100644
 --- a/src/audio/audio_system.cpp

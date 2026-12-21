@@ -66,6 +66,8 @@ if(TARGET worldcup2010_fifadllzf)
         src/round32_qichain_override.cpp
         src/spin_waits_sleep.cpp
         src/skip_cutscenes.cpp
+        src/mp_test.cpp
+        src/mp_lobby.cpp
     )
     # skip_cutscenes.cpp draws its prompt with the ImGui of the shared runtime:
     # headers only, as for the host application above.

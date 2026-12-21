@@ -11,6 +11,9 @@ correctly on WSL2 with llvmpipe. Not yet covered: a settings UI (the Windows
 `Settings.exe` has no Linux counterpart) and the DLC installer GUI
 (`tools/install_xcontent.py` is plain Python and should work as is).
 
+There is also an experimental **local multiplayer**: two machines on the same
+network play the same match, each with its own copy of the game. See section 5.
+
 ## 1. Extract your ISO
 
 ```bash
@@ -92,6 +95,9 @@ patch set:
   was scaled by 2^-16: once the pitch particles had left that bias in the
   sampler, the radar and the player indicator were drawn transparent. The
   crowd in the stands, missing before, shows with the same fix.
+- `include/rex/system/xam/content_manager.h`: not a fix. `set_root_path` lets
+  the local multiplayer (section 5) point the saves of a guest at a folder of
+  its own, so that what it receives from the host never touches its own saves.
 
 More Linux differences live in the game project rather than in the SDK:
 
@@ -168,3 +174,99 @@ follow the display's vblank when the display runs at 60 Hz.
 
 Audio needs one of PipeWire, PulseAudio or ALSA at run time. Without a working
 audio device the game stops on a black screen after the first logo.
+
+## 5. Local multiplayer (experimental)
+
+Two machines on the same network play the same match, for instance a whole
+World Cup together in the same team. No video is streamed: each machine runs
+its own copy of the game and the two exchange controller input, step by step,
+so both need the same disc and the same build. The host's saves, squads and
+tournament are the ones that count.
+
+It is experimental. Expect rough edges, and read the limits below.
+
+### How to use it
+
+On the title screen ("Press Start") a prompt reads **Y  LOCAL MULTIPLAYER**. It
+is only there: the game reads settings and saves right after START, and a guest
+must have received the host's by then.
+
+- **Host a game**: choose a lobby name and, if you like, a four-digit password,
+  then "Create the lobby" and press START. Wait in the main menu; a box in the top
+  right corner shows the lobby. Holding B closes it while nobody has joined.
+- **Join a game**: pick the lobby from the list, or type the host's address when the
+  network does not let it be found, then press START.
+
+From there the guest follows: it sees the menus the host walks through, picks
+its own side on the side-selection screen, waits in the practice arena, and the
+match starts on both when the host starts it. After the match the menus are
+shared again and the next one can be played in the same session.
+
+In a tournament the host's state is sent to the guest whenever it changes (when
+the tournament is created, after a match, after a simulated match day) and the
+guest loads it in place, in a second or two. Meanwhile the host's buttons wait
+and the lobby box says so. A button pressed while one of the two machines is
+still changing screen is dropped for both: press it again.
+
+During a match either player can pause. The pause menu, team management and
+half time are shared: what is chosen there, a substitution for instance, is
+chosen on both machines, and the same rule applies to buttons pressed while a
+screen is still changing. Behind those menus the match is shown frozen: the
+title's pause camera is not used in a session, and neither are the cameras
+that cut in on their own at a whistle.
+
+### How it works
+
+`Installer/recomp-template/src/mp_test.cpp` (input exchange, synchronisation,
+saves, tournament state) and `mp_lobby.cpp` (the panel and the discovery of
+lobbies). TCP port 47810 carries the session, UDP port 47810 the discovery.
+
+- A match is a lockstep simulation: both machines feed the same inputs to the
+  same simulation step and compare a fingerprint of the state as they go.
+  In-match cutscenes are switched off in a session, because they do not last
+  the same on two machines.
+- Everything the simulation looks at has to change at the same step on both.
+  Three things that the title leaves to other threads or to chance are tied
+  down for that. Its front-end update (match flow, pause menu) is made by the
+  main update while the match advances, so a pause opens at the same step on
+  both. A button in a menu opened during the match counts only if both
+  machines' screens are ready for it. And the gameplay camera, which the
+  sticks are relative to, is kept identical: the title frames its pause
+  camera and the cameras that cut in at a whistle at random, so in a session
+  those picks are made the same on both, the cut-in cameras are switched off
+  with the title's own options, the camera is not moved while a menu is up,
+  and its view is compared at every step like the rest of the state.
+- The guest receives the host's profile and saves when it joins and keeps them
+  in `ospite/` under its own user data folder; its own saves are not touched.
+- The menus are not deterministic between two machines, and neither is the
+  tournament (other results, other line-ups): hence the state transfer above,
+  done with the title's own functions for writing a tournament to a save
+  buffer and reading it back.
+
+The log lines of these two files start with `FWCTEST` and are in Italian: the
+test scripts they were developed with read them.
+
+### Limits
+
+- **Only play with someone you trust, on a network you trust.** Nothing is
+  encrypted or authenticated beyond the lobby password, and a guest loads into
+  its game the data the host sends.
+- Tested with the controllers driven by scripts, not yet by two people.
+  Between two instances on one machine (WSL2), with random input on both
+  pads: a full match from kick-off to the final whistle with 17 pauses opened
+  by either player, also with the sticks held, three substitutions made from
+  the pause menu and half time, compared at every step (ball, random
+  generator, camera view) without a difference. Earlier revisions of the same
+  fixes went through some 60 more pauses in three shorter runs.
+- Between a Steam Deck and a PC over Wi-Fi, in both roles, the runs were made
+  with an earlier build and a fixed input script: a full match in step from
+  kick-off to the final whistle, and three matches of a World Cup in a row.
+  What was added since (menus opened during the match, the camera) has not
+  been run on a Steam Deck or over a real network yet.
+- Not tested: two Steam Decks, a phone hotspot, knock-out stages, extra time
+  and penalties, the other tournament modes (qualifying, Captain Your
+  Country), resuming a saved tournament in a later session.
+- In a session the in-match cutscenes are off, and so are the pause camera
+  and the cameras that cut in at a whistle.
+- The lobby cannot be opened once past the title screen: restart the game.
+- If the connection drops, each machine carries on by itself.
