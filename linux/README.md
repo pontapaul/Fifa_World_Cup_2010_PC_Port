@@ -258,14 +258,18 @@ test scripts they were developed with read them.
   the pause menu and half time, compared at every step (ball, random
   generator, camera view) without a difference. Earlier revisions of the same
   fixes went through some 60 more pauses in three shorter runs.
-- Between a Steam Deck and a PC over Wi-Fi, in both roles, the runs were made
-  with an earlier build and a fixed input script: a full match in step from
-  kick-off to the final whistle, and three matches of a World Cup in a row.
-  What was added since (menus opened during the match, the camera) has not
-  been run on a Steam Deck or over a real network yet.
-- Not tested: two Steam Decks, a phone hotspot, knock-out stages, extra time
-  and penalties, the other tournament modes (qualifying, Captain Your
-  Country), resuming a saved tournament in a later session.
+- Between a Steam Deck (host) and a PC over Wi-Fi, with random input on both
+  pads: a full match from kick-off to the final whistle with 20 pauses opened
+  by either player and half time, and 12 minutes of another one, without a
+  difference. With an earlier build and a fixed input script, also three
+  matches of a World Cup in a row, and the Steam Deck as the guest.
+- Not tested: two Steam Decks, a phone hotspot, finding the lobby in the list
+  between two machines (the runs typed the address), substitutions over a real
+  network, knock-out stages, extra time and penalties, the other tournament
+  modes (qualifying, Captain Your Country), resuming a saved tournament in a
+  later session.
+- The game does not check that both players have the same disc. Compare
+  `sha256sum GameData/*.xex` on the two machines before playing.
 - In a session the in-match cutscenes are off, and so are the pause camera
   and the cameras that cut in at a whistle.
 - The lobby cannot be opened once past the title screen: restart the game.
